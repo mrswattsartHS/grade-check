@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net;worker-src blob: https://cdn.jsdelivr.net;connect-src https://cdn.jsdelivr.net https://tessdata.projectnaptha.com;img-src blob: data:">
 <meta name="referrer" content="no-referrer"><title>Grade check</title>
 <style>:root{color-scheme:light dark;--bg:light-dark(#f3f6fb,#101a2c);--ink:light-dark(#14213d,#e8eefc);--red:light-dark(#b3261e,#ff9c94)}
 body{font:17px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink);max-width:36rem;margin:auto;padding:1rem}
@@ -12,12 +12,21 @@ li{margin:.3rem 0}.bad{color:var(--red);font-weight:700}section{border-top:2px s
 .shotcard{background:#fff;color:#14213d;border:2px solid #14213d;border-radius:14px;padding:1.2rem 1.4rem;box-shadow:0 4px 18px rgba(0,0,0,.18)}
 .shotcard h2{font:700 1.6rem Georgia,serif;margin:.1rem 0}.shotcard h3{margin:1rem 0 .3rem;font-size:1.05rem;text-transform:uppercase;letter-spacing:.04em}
 .shotcard .meta{color:#445;margin:.2rem 0}.shotcard ul{margin:.2rem 0;padding-left:1.3rem}.shotcard li{margin:.45rem 0;font-size:1.08rem}
-.shotcard .none{font-size:1.15rem;font-weight:700}</style></head><body>
-<h1>Grade check</h1><p>Your grades stay on this device. Check one class at a time.</p>
+.shotcard .none{font-size:1.15rem;font-weight:700}
+#drop{border:2px dashed var(--ink);border-radius:12px;padding:1rem;margin:.8rem 0}#drop.over{outline:3px solid var(--red)}
+#previews{display:grid;grid-template-columns:repeat(auto-fill,minmax(9rem,1fr));gap:.7rem;margin:.7rem 0}
+.thumb{border:1px solid var(--ink);border-radius:10px;padding:.4rem;overflow:hidden}.thumb img{width:100%;height:9rem;object-fit:contain;display:block;background:#fff}
+.thumb span{display:block;font-size:.85rem;overflow-wrap:anywhere}.small{font-size:.92rem}#ocrstatus{font-weight:700}</style></head><body>
+<h1>Grade check</h1><p>Your grades and screenshots stay on this device. They are never uploaded or saved. Check one class at a time.</p>
 <label>Class<input id="course"></label><label>Professor’s last name<input id="prof"></label>
 <label>Professor’s email<input id="mail" type="email"></label><label>Your name<input id="me"></label>
 <label>Flag scores below<select id="goal"><option value="90">90% (aiming for A)</option><option value="80">80% (aiming for B)</option></select></label>
-<label>Paste the Canvas Grades page<textarea id="paste"></textarea></label>
+<div id="drop"><strong>Load Canvas grade screenshot(s)</strong>
+<p class="small">Choose one or more screenshots, drag them here, or copy a screenshot and paste it anywhere on this page. Then tap “Read screenshots.” The reader runs on this device; only its program files download the first time. Your image and grades are not sent anywhere.</p>
+<label>Choose screenshots<input id="shots" type="file" accept="image/*" multiple></label>
+<button id="ocr" type="button">Read screenshots</button><span id="ocrstatus" aria-live="polite"></span>
+<div id="previews"></div></div>
+<label>Review or paste the Canvas Grades text<textarea id="paste" placeholder="Screenshot text will appear here. Check it, fix anything misread, then tap Check grades."></textarea></label>
 <label><input type="checkbox" id="keep"> Remember class and name details on this device (never grades). Do not use on a shared device.</label>
 <button id="go">Check grades</button><button id="shotbtn">Show screenshot view</button><button id="clear">Erase everything</button>
 <div id="out" aria-live="polite"></div><div id="shot"></div>
@@ -25,19 +34,25 @@ li{margin:.3rem 0}.bad{color:var(--red);font-weight:700}section{border-top:2px s
 <script>
 const $=id=>document.getElementById(id),F=['course','prof','mail','me','goal'],MONTHS='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
 function parse(text,now=new Date()){
- const c=text.split(/[\t\n]+/).map(s=>s.trim()).filter(Boolean),out=[];let start=0;
+ const raw=text.replace(/[|]/g,'\n').split(/[\t\n]+/).map(s=>s.trim()).filter(Boolean),c=[];
+ for(const line of raw){
+  const m=line.match(/^(.*?)(?:\s|^)(-|\d[\d.,]*|EX|Excused)?\s*\/\s*(\d[\d.,]*)\s*(pts|points)?\.?$/i);
+  if(m&&m[1].trim()){c.push(m[1].trim());c.push(`${m[2]||''} / ${m[3]}`)}
+  else c.push(line)}
+ const out=[];let start=0;
  for(let i=0;i<c.length;i++){
   const m=c[i].match(/^(\d[\d.,]*|-|–|—|EX|Excused)?\s*\/\s*(\d[\d.,]*)(\s*pts)?$/i);if(!m)continue;
   let score=m[1],end=i;
   if(!score&&/^(\d[\d.,]*|-|–|—|EX|Excused)$/i.test(c[i-1]||'')){score=c[i-1];end=i-1}
   const block=c.slice(start,end);start=i+1;
-  const name=block.find(s=>!/^(name|due|submitted|status|score|out of|details|late|missing|excused|click to.*|not yet graded)$/i.test(s)&&!/^(\d|-|–|—|\/)/.test(s)&&!/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d/.test(s));
+  let name=block.find(s=>!/^(name|due|submitted|status|score|out of|details|late|missing|excused|click to.*|not yet graded)$/i.test(s)&&!/\b(name|assignment)\b.*\b(due|status|score)\b/i.test(s)&&!/^(\d|-|–|—|\/)/.test(s)&&!/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d/.test(s));
+  if(name)name=name.replace(/\b(missing|late|excused|not yet graded)\b/gi,'').replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}(?:,? \d{4})?\b/gi,'').replace(/\s{2,}/g,' ').trim();
   if(!name||/^(total|assignments)\b/i.test(name)||block.some(s=>/%$/.test(s)))continue;
-  const due=block.find(s=>/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d/.test(s))||'';
+  const due=(block.join(' ').match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}(?:,? \d{4})?/i)||[''])[0];
   let when=null;const d=due.match(/^(\w{3})\w* (\d+)(?:,? (\d{4}))?/);
   if(d){when=new Date(+d[3]||now.getFullYear(),MONTHS.indexOf(d[1]),+d[2],23,59);if(!d[3]&&when-now>183*864e5)when.setFullYear(when.getFullYear()-1)}
   const num=s=>parseFloat(String(s).replace(/,/g,''));
-  out.push({name,due,when,score:/^\d/.test(score||'')?num(score):null,max:num(m[2]),ex:/^ex/i.test(score||'')||block.some(s=>/^excused$/i.test(s)),miss:block.some(s=>/^missing$/i.test(s))})
+  out.push({name,due,when,score:/^\d/.test(score||'')?num(score):null,max:num(m[2]),ex:/^ex/i.test(score||'')||block.some(s=>/\bexcused\b/i.test(s)),miss:block.some(s=>/\bmissing\b/i.test(s))})
  }return out}
 function sort(items,goal,now=new Date()){
  const r={missing:[],nograde:[],low:[]};
@@ -57,6 +72,63 @@ function block(title,list,intro,ask){
  const subject=()=>`${$('course').value}: question about my grades`;
  el('button','Open email draft',s).onclick=()=>location.href=`mailto:${encodeURIComponent($('mail').value).replace('%40','@')}?subject=${encodeURIComponent(subject())}&body=${encodeURIComponent(draft.value)}`;
  const cp=el('button','Copy',s);cp.onclick=()=>{draft.select();document.execCommand('copy');cp.textContent='Copied'}}
+let shotFiles=[];
+function showShots(){
+ const box=$('previews');box.textContent='';
+ shotFiles.forEach((f,i)=>{
+  const card=el('div','',box);card.className='thumb';
+  const img=el('img','',card);img.src=f.url;img.alt='Canvas grades screenshot '+(i+1);
+  el('span',f.file.name||('Pasted screenshot '+(i+1)),card);
+  const rm=el('button','Remove',card);rm.type='button';
+  rm.onclick=()=>{URL.revokeObjectURL(f.url);shotFiles.splice(i,1);showShots()}});
+ $('ocrstatus').textContent=shotFiles.length?` ${shotFiles.length} screenshot${shotFiles.length>1?'s':''} loaded. Tap Read screenshots.`:'';
+}
+function addShots(files){
+ const imgs=[...files].filter(f=>f&&(!f.type||f.type.startsWith('image/')));
+ if(!imgs.length){$('ocrstatus').textContent=' No image found. Choose a PNG, JPG, or other screenshot image.';return}
+ for(const file of imgs)shotFiles.push({file,url:URL.createObjectURL(file)});
+ showShots()}
+$('shots').onchange=e=>{addShots(e.target.files);e.target.value=''};
+const drop=$('drop');
+for(const ev of ['dragenter','dragover'])drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('over')});
+for(const ev of ['dragleave','drop'])drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('over')});
+drop.addEventListener('drop',e=>addShots(e.dataTransfer.files));
+document.addEventListener('paste',e=>{
+ const imgs=[...(e.clipboardData?.files||[])].filter(f=>f.type.startsWith('image/'));
+ if(imgs.length){e.preventDefault();addShots(imgs);drop.scrollIntoView({behavior:'smooth',block:'center'})}});
+function loadScript(src){return new Promise((resolve,reject)=>{
+ const s=document.createElement('script');s.src=src;s.onload=resolve;s.onerror=()=>reject(new Error('reader download failed'));document.head.append(s)})}
+async function nativeOCR(file){
+ if(!('TextDetector' in window))return '';
+ try{
+  const bmp=await createImageBitmap(file),found=await new TextDetector().detect(bmp);bmp.close?.();
+  return found.map(x=>x.rawValue).filter(Boolean).join('\n')}catch{return ''}}
+$('ocr').onclick=async()=>{
+ if(!shotFiles.length){$('ocrstatus').textContent=' Choose or paste a screenshot first.';$('shots').focus();return}
+ const btn=$('ocr');btn.disabled=true;
+ try{
+  const texts=[];
+  for(let i=0;i<shotFiles.length;i++){
+   $('ocrstatus').textContent=` Reading screenshot ${i+1} of ${shotFiles.length} on this device…`;
+   let text=await nativeOCR(shotFiles[i].file);
+   if(!text){
+    if(!window.Tesseract){
+     $('ocrstatus').textContent=' Downloading the on-device reader (first time only)…';
+     await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js')}
+    const worker=await Tesseract.createWorker('eng',1,{
+     workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+     corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
+     langPath:'https://tessdata.projectnaptha.com/4.0.0',
+     logger:m=>{if(m.status==='recognizing text')$('ocrstatus').textContent=` Reading screenshot ${i+1} of ${shotFiles.length}: ${Math.round((m.progress||0)*100)}%`}});
+    try{text=(await worker.recognize(shotFiles[i].file)).data.text||''}finally{await worker.terminate()}}
+   if(text.trim())texts.push(text.trim())}
+  if(!texts.length)throw new Error('no text found');
+  $('paste').value=[$('paste').value.trim(),...texts].filter(Boolean).join('\n\n');
+  $('ocrstatus').textContent=' Done. Review the text below, fix any misread scores, then tap Check grades.';
+  $('paste').scrollIntoView({behavior:'smooth',block:'center'});$('paste').focus();
+ }catch(err){
+  $('ocrstatus').textContent=' Could not read that screenshot here. Try a larger, sharper screenshot, or paste the Canvas text below. The preview is still loaded for review.';
+ }finally{btn.disabled=false}};
 let lastR=null;
 function buildShot(){
  const r=lastR,shot=$('shot');shot.textContent='';
@@ -75,7 +147,7 @@ function buildShot(){
 $('shotbtn').onclick=()=>{if(!lastR)$('go').onclick();if(lastR)buildShot()};
 $('go').onclick=()=>{
  save();$('out').textContent='';const items=parse($('paste').value);
- if(!items.length){lastR=null;el('p','No grades found. Copy the whole Grades table, including the “/ points” part, and paste it again.',$('out'));return}
+ if(!items.length){lastR=null;el('p','No grades found. Make sure each assignment includes its “score / points” part. Fix any misread screenshot text, or paste the whole Canvas Grades table.',$('out'));return}
  const r=sort(items,+$('goal').value);lastR=r;
  el('p',`Read ${items.length} items. Compare that with Canvas in case any were skipped.`,$('out')).className='bad';
  el('button','📸 Show screenshot view',$('out')).onclick=buildShot;
@@ -85,7 +157,7 @@ $('go').onclick=()=>{
  if(!r.missing.length&&!r.nograde.length&&!r.low.length)el('p','Nothing to follow up on.',$('out'))};
 function save(){try{if($('keep').checked)localStorage.gc=JSON.stringify(F.map(f=>$(f).value));else localStorage.removeItem('gc')}catch{}}
 try{const v=JSON.parse(localStorage.gc);F.forEach((f,i)=>$(f).value=v[i]);$('keep').checked=true}catch{}
-$('clear').onclick=()=>{try{localStorage.removeItem('gc')}catch{}[...F.slice(0,4),'paste'].forEach(f=>$(f).value='');$('out').textContent='';$('shot').textContent='';lastR=null;document.body.classList.remove('shot');$('keep').checked=false;$('goal').value='90'};
+$('clear').onclick=()=>{try{localStorage.removeItem('gc')}catch{}[...F.slice(0,4),'paste'].forEach(f=>$(f).value='');shotFiles.forEach(f=>URL.revokeObjectURL(f.url));shotFiles=[];showShots();$('out').textContent='';$('shot').textContent='';lastR=null;document.body.classList.remove('shot');$('keep').checked=false;$('goal').value='90'};
 $('ics').onclick=()=>{const d=new Date();d.setDate(d.getDate()+(7-d.getDay())%7);const p=n=>String(n).padStart(2,'0'),day=''+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate());
  const ics=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//gradecheck//EN','BEGIN:VEVENT','UID:weekly-grade-check','DTSTAMP:'+new Date().toISOString().replace(/[-:]|\.\d+/g,''),`DTSTART:${day}T180000`,'DURATION:PT15M','RRULE:FREQ=WEEKLY','SUMMARY:Check Canvas grades','DESCRIPTION:Paste each class into your grade checker.','BEGIN:VALARM','TRIGGER:PT0M','ACTION:DISPLAY','DESCRIPTION:Check grades','END:VALARM','END:VEVENT','END:VCALENDAR'].join('\r\n');
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([ics],{type:'text/calendar'}));a.download='grade-check.ics';a.click()};
