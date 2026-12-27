@@ -1,0 +1,70 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline'">
+<meta name="referrer" content="no-referrer"><title>Grade check</title>
+<style>:root{color-scheme:light dark;--bg:light-dark(#f3f6fb,#101a2c);--ink:light-dark(#14213d,#e8eefc);--red:light-dark(#b3261e,#ff9c94)}
+body{font:17px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink);max-width:36rem;margin:auto;padding:1rem}
+h1{font:700 2rem Georgia,serif;margin:.2rem 0}label{display:block;margin:.7rem 0}
+input,textarea,select{width:100%;box-sizing:border-box;font:inherit;padding:.5rem}textarea{height:9rem}
+input[type=checkbox]{width:auto}button,a.b{font:inherit;padding:.5rem .8rem;margin:.2rem .3rem .2rem 0}
+li{margin:.3rem 0}.bad{color:var(--red);font-weight:700}section{border-top:2px solid var(--ink);margin-top:1.2rem}</style></head><body>
+<h1>Grade check</h1><p>Your grades stay on this device. Check one class at a time.</p>
+<label>Class<input id="course"></label><label>Professor’s last name<input id="prof"></label>
+<label>Professor’s email<input id="mail" type="email"></label><label>Your name<input id="me"></label>
+<label>Flag scores below<select id="goal"><option value="90">90% (aiming for A)</option><option value="80">80% (aiming for B)</option></select></label>
+<label>Paste the Canvas Grades page<textarea id="paste"></textarea></label>
+<label><input type="checkbox" id="keep"> Remember class and name details on this device (never grades). Do not use on a shared device.</label>
+<button id="go">Check grades</button><button id="clear">Erase everything</button>
+<div id="out" aria-live="polite"></div>
+<section><h2>Weekly reminder</h2><p>Adds a Sunday 6 PM repeating event to your calendar.</p><button id="ics">Download reminder</button></section>
+<script>
+const $=id=>document.getElementById(id),F=['course','prof','mail','me','goal'],MONTHS='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+function parse(text,now=new Date()){
+ const c=text.split(/[\t\n]+/).map(s=>s.trim()).filter(Boolean),out=[];let start=0;
+ for(let i=0;i<c.length;i++){
+  const m=c[i].match(/^(\d[\d.,]*|-|–|—|EX|Excused)?\s*\/\s*(\d[\d.,]*)(\s*pts)?$/i);if(!m)continue;
+  let score=m[1],end=i;
+  if(!score&&/^(\d[\d.,]*|-|–|—|EX|Excused)$/i.test(c[i-1]||'')){score=c[i-1];end=i-1}
+  const block=c.slice(start,end);start=i+1;
+  const name=block.find(s=>!/^(name|due|submitted|status|score|out of|details|late|missing|excused|click to.*|not yet graded)$/i.test(s)&&!/^(\d|-|–|—|\/)/.test(s)&&!/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d/.test(s));
+  if(!name||/^(total|assignments)\b/i.test(name)||block.some(s=>/%$/.test(s)))continue;
+  const due=block.find(s=>/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d/.test(s))||'';
+  let when=null;const d=due.match(/^(\w{3})\w* (\d+)(?:,? (\d{4}))?/);
+  if(d){when=new Date(+d[3]||now.getFullYear(),MONTHS.indexOf(d[1]),+d[2],23,59);if(!d[3]&&when-now>183*864e5)when.setFullYear(when.getFullYear()-1)}
+  const num=s=>parseFloat(String(s).replace(/,/g,''));
+  out.push({name,due,when,score:/^\d/.test(score||'')?num(score):null,max:num(m[2]),ex:/^ex/i.test(score||'')||block.some(s=>/^excused$/i.test(s)),miss:block.some(s=>/^missing$/i.test(s))})
+ }return out}
+function sort(items,goal,now=new Date()){
+ const r={missing:[],nograde:[],low:[]};
+ for(const a of items){if(a.ex)continue;
+  if(a.miss)r.missing.push(a);
+  else if(a.score===null){if(!a.when||a.when<now)r.nograde.push(a)}
+  else if(a.max>0&&a.score/a.max*100<goal)r.low.push(a)}
+ r.low.sort((a,b)=>(b.max-b.score)-(a.max-a.score));return r}
+function el(tag,text,parent){const e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
+function block(title,list,intro,ask){
+ if(!list.length)return;const s=el('section','',$('out'));el('h2',title,s);const ul=el('ul','',s),boxes=[];
+ for(const a of list){const li=el('li','',ul),l=el('label','',li),b=el('input','',l);b.type='checkbox';b.checked=true;
+  const t=a.name+(a.score===null?` (${a.max} points)`:` (${a.score}/${a.max})`)+(a.due?', due '+a.due:'');l.append(' '+t);if(a.score===0)l.className='bad';boxes.push([b,t])}
+ const draft=el('textarea','',s);draft.setAttribute('aria-label','Email draft');
+ const fill=()=>draft.value=`Hello Professor ${$('prof').value},\n\n${intro}\n\n${boxes.filter(x=>x[0].checked).map(x=>'• '+x[1]).join('\n')}\n\n${ask}\n\nThank you,\n${$('me').value}`;
+ boxes.forEach(x=>x[0].onchange=fill);fill();
+ const subject=()=>`${$('course').value}: question about my grades`;
+ el('button','Open email draft',s).onclick=()=>location.href=`mailto:${encodeURIComponent($('mail').value).replace('%40','@')}?subject=${encodeURIComponent(subject())}&body=${encodeURIComponent(draft.value)}`;
+ const cp=el('button','Copy',s);cp.onclick=()=>{draft.select();document.execCommand('copy');cp.textContent='Copied'}}
+$('go').onclick=()=>{
+ save();$('out').textContent='';const items=parse($('paste').value);
+ if(!items.length){el('p','No grades found. Copy the whole Grades table, including the “/ points” part, and paste it again.',$('out'));return}
+ const r=sort(items,+$('goal').value);
+ el('p',`Read ${items.length} items. Compare that with Canvas in case any were skipped.`,$('out')).className='bad';
+ block('Marked missing',r.missing,'Canvas shows the following as missing in our class:','Could you tell me whether you have my work, and if not, whether I can still turn it in?');
+ block('Past due, no grade',r.nograde,'I wanted to check on the following, which does not show a grade yet:','Is it still being graded, or is there anything you need from me?');
+ block('Zeros and low scores',r.low,'I did not do as well as I hoped on the following:','Is there any way to earn points back, or could we go over what to improve?');
+ if(!r.missing.length&&!r.nograde.length&&!r.low.length)el('p','Nothing to follow up on.',$('out'))};
+function save(){try{if($('keep').checked)localStorage.gc=JSON.stringify(F.map(f=>$(f).value));else localStorage.removeItem('gc')}catch{}}
+try{const v=JSON.parse(localStorage.gc);F.forEach((f,i)=>$(f).value=v[i]);$('keep').checked=true}catch{}
+$('clear').onclick=()=>{try{localStorage.removeItem('gc')}catch{}[...F.slice(0,4),'paste'].forEach(f=>$(f).value='');$('out').textContent='';$('keep').checked=false;$('goal').value='90'};
+$('ics').onclick=()=>{const d=new Date();d.setDate(d.getDate()+(7-d.getDay())%7);const p=n=>String(n).padStart(2,'0'),day=''+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate());
+ const ics=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//gradecheck//EN','BEGIN:VEVENT','UID:weekly-grade-check','DTSTAMP:'+new Date().toISOString().replace(/[-:]|\.\d+/g,''),`DTSTART:${day}T180000`,'DURATION:PT15M','RRULE:FREQ=WEEKLY','SUMMARY:Check Canvas grades','DESCRIPTION:Paste each class into your grade checker.','BEGIN:VALARM','TRIGGER:PT0M','ACTION:DISPLAY','DESCRIPTION:Check grades','END:VALARM','END:VEVENT','END:VCALENDAR'].join('\r\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([ics],{type:'text/calendar'}));a.download='grade-check.ics';a.click()};
+</script></body></html>
